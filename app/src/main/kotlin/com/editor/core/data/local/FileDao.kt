@@ -1,0 +1,91 @@
+package com.editor.core.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import com.editor.core.data.local.entity.FileEntity
+import com.editor.core.data.local.entity.FileVersionEntity
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Room Data Access Object providing transactional queries for file and version management.
+ * Implements the DAO pattern with Flow-based reactive queries.
+ */
+@Dao
+interface FileDao {
+
+    /**
+     * Inserts or updates a file record atomically.
+     * Uses REPLACE strategy to handle existing records gracefully.
+     *
+     * @param file FileEntity to persist
+     * @return Row ID of inserted/updated record
+     */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateFile(file: FileEntity): Long
+
+    /**
+     * Retrieves a file record by its absolute path.
+     * Returns null if file does not exist in database.
+     *
+     * @param absolutePath File path to query
+     * @return FileEntity if found, null otherwise
+     */
+    @Query("SELECT * FROM files WHERE absolute_path = :absolutePath LIMIT 1")
+    suspend fun getFileByPath(absolutePath: String): FileEntity?
+
+    /**
+     * Inserts a new version snapshot into version history.
+     * Automatically cascades deletes if parent file is removed.
+     *
+     * @param version FileVersionEntity to insert
+     * @return Row ID of inserted record
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertVersion(version: FileVersionEntity): Long
+
+    /**
+     * Retrieves complete version history for a file.
+     * Results are ordered by timestamp in descending order (newest first).
+     * Emits reactive updates when history changes.
+     *
+     * @param filePath File path to query history for
+     * @return Flow<List<FileVersionEntity>> ordered by timestamp DESC
+     */
+    @Query(
+        """
+        SELECT * FROM file_versions 
+        WHERE file_path = :filePath 
+        ORDER BY timestamp DESC
+        """
+    )
+    fun getVersionHistory(filePath: String): Flow<List<FileVersionEntity>>
+
+    /**
+     * Deletes all version records for a given file.
+     * Used for cleanup when file is removed.
+     *
+     * @param filePath File path to delete versions for
+     * @return Number of records deleted
+     */
+    @Query("DELETE FROM file_versions WHERE file_path = :filePath")
+    suspend fun deleteVersionsByPath(filePath: String): Int
+
+    /**
+     * Transactional operation to update file metadata and create a version snapshot.
+     * Ensures atomic consistency between file record and version history.
+     *
+     * @param fileEntity Updated file metadata
+     * @param versionEntity New version snapshot
+     */
+    @Transaction
+    suspend fun updateFileAndCreateVersion(
+        fileEntity: FileEntity,
+        versionEntity: FileVersionEntity
+    ) {
+        insertOrUpdateFile(fileEntity)
+        insertVersion(versionEntity)
+    }
+}
