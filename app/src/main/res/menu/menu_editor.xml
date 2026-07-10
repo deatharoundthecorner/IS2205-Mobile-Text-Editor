@@ -30,6 +30,18 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/action_search"
+        android:title="@string/action_search"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_word_wrap"
+        android:title="@string/action_word_wrap"
+        android:checkable="true"
+        android:checked="true"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_encoding"
         android:title="@string/action_encoding"
         app:showAsAction="never" />
