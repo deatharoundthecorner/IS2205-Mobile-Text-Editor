@@ -32,4 +32,9 @@
     <string name="dialog_diff_title">Diff: %1$s</string>
     <string name="msg_no_versions">No version history found for this file.</string>
     <string name="msg_error_rollback">Error: Failed to apply version rollback patches.</string>
+    <string name="dialog_recovery_title">Unsaved Changes Recovered</string>
+    <string name="dialog_recovery_message">The app closed unexpectedly. Would you like to restore unsaved changes?</string>
+    <string name="btn_discard">Discard</string>
+    <string name="msg_recovery_restored">Unsaved changes restored.</string>
+    <string name="msg_recovery_discarded">Recovery cache cleared.</string>
 </resources>
