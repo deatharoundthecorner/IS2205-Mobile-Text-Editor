@@ -7,7 +7,9 @@ import com.editor.core.features.editor.domain.TextFile
 import com.editor.core.features.versioncontrol.DiffEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
@@ -22,18 +24,50 @@ class EditorViewModel(
     private val _uiState = MutableStateFlow<EditorUiState>(EditorUiState.Idle)
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
+    private val _encoding = MutableStateFlow("UTF-8")
+    val encoding: StateFlow<String> = _encoding.asStateFlow()
+
+    val recentFiles: StateFlow<List<TextFile>> = repository.getRecentFiles(10)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    /**
+     * Set the text encoding format.
+     */
+    fun setEncoding(newEncoding: String) {
+        _encoding.value = newEncoding
+    }
+
+    /**
+     * Creates a new blank document state.
+     */
+    fun createNewDocument() {
+        _uiState.value = EditorUiState.Success(
+            file = TextFile(
+                name = "unnamed.txt",
+                path = "unsaved://new_document",
+                content = "",
+                isReadOnly = false
+            ),
+            message = "New document created"
+        )
+    }
+
     /**
      * Loads a file from disk and updates UI state.
      * Emits Loading state during operation, then Success or Error.
      *
-     * @param path Absolute file path to open
+     * @param path Absolute file path or content URI to open
      */
     fun openFile(path: String) {
         viewModelScope.launch {
             _uiState.value = EditorUiState.Loading
 
             val result = runCatching {
-                repository.readFile(path)
+                repository.readFile(path, _encoding.value)
             }
 
             _uiState.value = result.fold(
@@ -52,7 +86,7 @@ class EditorViewModel(
      * Updates UI state to reflect save operation result.
      *
      * @param name File name
-     * @param path Absolute file path
+     * @param path Absolute file path or content URI
      * @param content Text content to save
      */
     fun saveFile(name: String, path: String, content: String) {
@@ -68,11 +102,11 @@ class EditorViewModel(
                     isReadOnly = false
                 )
 
-                // Write to disk
-                repository.writeFile(file)
+                // Write to disk/SAF
+                repository.writeFile(file, _encoding.value)
 
                 // Commit version snapshot
-                repository.saveVersionSnapshot(path, "Manual save at ${System.currentTimeMillis()}")
+                repository.saveVersionSnapshot(path, "Manual save at ${System.currentTimeMillis()}", _encoding.value)
 
                 file
             }
@@ -114,10 +148,10 @@ class EditorViewModel(
                 )
 
                 // Write to disk
-                repository.writeFile(rollbackFile)
+                repository.writeFile(rollbackFile, _encoding.value)
 
                 // Commit rollback as new version
-                repository.saveVersionSnapshot(path, commitMsg)
+                repository.saveVersionSnapshot(path, commitMsg, _encoding.value)
 
                 rollbackFile
             }
@@ -132,6 +166,51 @@ class EditorViewModel(
             )
         }
     }
+
+    /**
+     * Creates an explicit named version snapshot for the current active file.
+     * Reloads file metadata to sync snapshot history.
+     *
+     * @param commitMessage Human-readable description
+     */
+    fun saveVersion(commitMessage: String, currentContent: String) {
+        val currentState = _uiState.value
+        if (currentState is EditorUiState.Success) {
+            val path = currentState.file.path
+            if (path == "unsaved://new_document") return
+
+            viewModelScope.launch {
+                _uiState.value = EditorUiState.Loading
+                val result = runCatching {
+                    repository.saveVersionSnapshot(path, commitMessage, _encoding.value, currentContent)
+                }
+                _uiState.value = result.fold(
+                    onSuccess = {
+                        EditorUiState.Success(file = currentState.file, message = "Version saved successfully")
+                    },
+                    onFailure = { exception ->
+                        EditorUiState.Error(exception)
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * Reconstructs the full content of a specific historical version.
+     *
+     * @param path Absolute file path
+     * @param versionId Historical snapshot ID
+     * @return Complete text content of that version
+     */
+    suspend fun getVersionContent(path: String, versionId: Long): String {
+        return repository.getVersionContent(path, versionId)
+    }
+
+    /**
+     * Exposes the version history flow for the active file.
+     */
+    fun getVersionHistory(path: String) = repository.getVersionHistory(path)
 
     /**
      * Clears the current UI state back to Idle.

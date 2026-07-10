@@ -1,5 +1,7 @@
 package com.editor.core.data.repository
 
+import android.content.Context
+import android.net.Uri
 import com.editor.core.data.local.FileDao
 import com.editor.core.data.local.entity.FileEntity
 import com.editor.core.data.local.entity.FileVersionEntity
@@ -13,68 +15,119 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.nio.charset.Charset
 
 /**
- * Implementation of FileRepository using disk I/O and Room persistence.
+ * Implementation of FileRepository using disk I/O, Room persistence, and Storage Access Framework.
  * Handles reading/writing files to disk, persisting metadata via FileDao,
  * and managing version control through DiffEngine.
  * All I/O operations execute on Dispatchers.IO to prevent main thread blocking.
  */
-class DiskFileRepository(private val fileDao: FileDao) : FileRepository {
+class DiskFileRepository(
+    private val context: Context,
+    private val fileDao: FileDao
+) : FileRepository {
 
-    override suspend fun readFile(path: String): TextFile = withContext(Dispatchers.IO) {
+    override suspend fun readFile(path: String, encoding: String): TextFile = withContext(Dispatchers.IO) {
         require(path.isNotBlank()) { "File path cannot be blank" }
 
-        val file = File(path)
-        require(file.exists()) { "File does not exist: $path" }
-        require(file.isFile) { "Path is not a file: $path" }
+        val content: String
+        val name: String
+        val isReadOnly: Boolean
+        val lastModified: Long
 
-        val content = runCatching {
-            file.readText(Charsets.UTF_8)
-        }.getOrElse { exception ->
-            throw IOException("Failed to read file at $path: ${exception.message}", exception)
+        if (path.startsWith("content://")) {
+            val uri = Uri.parse(path)
+            name = getFileNameFromUri(uri) ?: "unnamed.txt"
+            
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Failed to open input stream for $path")
+            
+            content = inputStream.use { stream ->
+                InputStreamReader(stream, Charset.forName(encoding)).use { reader ->
+                    reader.readText()
+                }
+            }
+            
+            isReadOnly = false
+            lastModified = System.currentTimeMillis()
+        } else {
+            val file = File(path)
+            require(file.exists()) { "File does not exist: $path" }
+            require(file.isFile) { "Path is not a file: $path" }
+
+            content = runCatching {
+                file.readText(Charset.forName(encoding))
+            }.getOrElse { exception ->
+                throw IOException("Failed to read file at $path: ${exception.message}", exception)
+            }
+            name = file.name
+            isReadOnly = !file.canWrite()
+            lastModified = file.lastModified()
         }
 
         // Update metadata in database
         val fileEntity = FileEntity(
-            absolutePath = file.absolutePath,
-            fileName = file.name,
-            lastModified = file.lastModified(),
-            isReadOnly = !file.canWrite()
+            absolutePath = path,
+            fileName = name,
+            lastModified = lastModified,
+            isReadOnly = isReadOnly
         )
         fileDao.insertOrUpdateFile(fileEntity)
 
         return@withContext TextFile(
-            name = file.name,
-            path = file.absolutePath,
+            name = name,
+            path = path,
             content = content,
-            isReadOnly = !file.canWrite()
+            isReadOnly = isReadOnly
         )
     }
 
-    override suspend fun writeFile(file: TextFile): Unit = withContext(Dispatchers.IO) {
+    override suspend fun writeFile(file: TextFile, encoding: String): Unit = withContext(Dispatchers.IO) {
         require(!file.isReadOnly) { "Cannot write to read-only file: ${file.path}" }
 
-        val ioFile = File(file.path)
+        val lastModified: Long
+        val name: String
 
-        // Create parent directories if needed
-        ioFile.parentFile?.mkdirs()
+        if (file.path.startsWith("content://")) {
+            val uri = Uri.parse(file.path)
+            name = getFileNameFromUri(uri) ?: file.name
+            
+            val outputStream = context.contentResolver.openOutputStream(uri, "rwt")
+                ?: throw IOException("Failed to open output stream for ${file.path}")
+            
+            outputStream.use { stream ->
+                OutputStreamWriter(stream, Charset.forName(encoding)).use { writer ->
+                    writer.write(file.content)
+                }
+            }
+            lastModified = System.currentTimeMillis()
+        } else {
+            val ioFile = File(file.path)
 
-        val writeResult = runCatching {
-            ioFile.writeText(file.content, Charsets.UTF_8)
-        }
+            // Create parent directories if needed
+            ioFile.parentFile?.mkdirs()
 
-        if (writeResult.isFailure) {
-            throw IOException(
-                "Failed to write file at ${file.path}: ${writeResult.exceptionOrNull()?.message}"
-            )
+            val writeResult = runCatching {
+                ioFile.writeText(file.content, Charset.forName(encoding))
+            }
+
+            if (writeResult.isFailure) {
+                throw IOException(
+                    "Failed to write file at ${file.path}: ${writeResult.exceptionOrNull()?.message}"
+                )
+            }
+            name = ioFile.name
+            lastModified = ioFile.lastModified()
         }
 
         // Update metadata in database
         val fileEntity = FileEntity(
-            absolutePath = ioFile.absolutePath,
-            fileName = ioFile.name,
-            lastModified = ioFile.lastModified(),
+            absolutePath = file.path,
+            fileName = name,
+            lastModified = lastModified,
             isReadOnly = false
         )
         fileDao.insertOrUpdateFile(fileEntity)
@@ -82,45 +135,84 @@ class DiskFileRepository(private val fileDao: FileDao) : FileRepository {
 
     override suspend fun saveVersionSnapshot(
         path: String,
-        commitMessage: String
+        commitMessage: String,
+        encoding: String,
+        currentContent: String?
     ): Unit = withContext(Dispatchers.IO) {
         require(path.isNotBlank()) { "File path cannot be blank" }
         require(commitMessage.isNotBlank()) { "Commit message cannot be blank" }
 
-        val file = File(path)
-        require(file.exists()) { "File does not exist: $path" }
-        require(file.isFile) { "Path is not a file: $path" }
-
-        // Read current file content
-        val currentContent = runCatching {
-            file.readText(Charsets.UTF_8)
-        }.getOrElse { exception ->
-            throw IOException("Failed to read file: ${exception.message}", exception)
+        val finalContent = currentContent ?: if (path.startsWith("content://")) {
+            val uri = Uri.parse(path)
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Failed to read file for snapshot: $path")
+            inputStream.use { stream ->
+                InputStreamReader(stream, Charset.forName(encoding)).use { it.readText() }
+            }
+        } else {
+            val file = File(path)
+            require(file.exists()) { "File does not exist: $path" }
+            require(file.isFile) { "Path is not a file: $path" }
+            runCatching {
+                file.readText(Charset.forName(encoding))
+            }.getOrElse { exception ->
+                throw IOException("Failed to read file: ${exception.message}", exception)
+            }
         }
 
-        // Get previous version to compute diff
-        val previousVersionList = fileDao.getVersionHistory(file.absolutePath)
+        // Get previous version history to compute diff
+        val previousVersionListDesc = fileDao.getVersionHistory(path)
             .firstOrNull() ?: emptyList()
-        val previousVersion = previousVersionList.firstOrNull()
+        val previousVersionListAsc = previousVersionListDesc.reversed()
 
-        // Compute incremental patch
-        val patch = previousVersion?.let { lastVersion ->
+        // Reconstruct the full content of the latest version
+        val lastVersionFullText = if (previousVersionListAsc.isNotEmpty()) {
+            reconstructVersionText(previousVersionListAsc, previousVersionListAsc.size - 1)
+        } else {
+            ""
+        }
+
+        // Compute incremental patch (delta) from the latest version's full text
+        val patch = if (previousVersionListAsc.isNotEmpty()) {
             runCatching {
-                DiffEngine.computeDiff(lastVersion.patchContent, currentContent)
+                DiffEngine.computeDiff(lastVersionFullText, finalContent)
             }.getOrElse { "" }
-        } ?: currentContent
+        } else {
+            finalContent // First version stores full text
+        }
 
         android.util.Log.d("DiskFileRepository", "Computed incremental patch for $path: $patch")
 
-        // Create and persist version entity
+        // Create and persist version entity with delta/patch
         val versionEntity = FileVersionEntity(
-            filePath = file.absolutePath,
+            filePath = path,
             timestamp = System.currentTimeMillis(),
-            patchContent = currentContent, // Store complete snapshot for reliability
+            patchContent = patch, // Store incremental patch (delta)
             commitMessage = commitMessage
         )
 
         fileDao.insertVersion(versionEntity)
+    }
+
+    override suspend fun getVersionContent(path: String, versionId: Long): String = withContext(Dispatchers.IO) {
+        val entities = fileDao.getVersionHistory(path).firstOrNull() ?: emptyList()
+        if (entities.isEmpty()) return@withContext ""
+
+        // Reverse to get ASC chronological order (oldest first)
+        val entitiesAsc = entities.reversed()
+        val targetIdx = entitiesAsc.indexOfFirst { it.versionId == versionId }
+        if (targetIdx == -1) return@withContext ""
+
+        reconstructVersionText(entitiesAsc, targetIdx)
+    }
+
+    private fun reconstructVersionText(versionsAsc: List<FileVersionEntity>, targetIndex: Int): String {
+        if (versionsAsc.isEmpty() || targetIndex !in versionsAsc.indices) return ""
+        var text = versionsAsc[0].patchContent // Version 1 is full text
+        for (i in 1..targetIndex) {
+            text = DiffEngine.applyPatch(text, versionsAsc[i].patchContent)
+        }
+        return text
     }
 
     override fun getVersionHistory(path: String): Flow<List<FileVersion>> {
@@ -137,6 +229,34 @@ class DiskFileRepository(private val fileDao: FileDao) : FileRepository {
                 )
             }
         }
+    }
+
+    override fun getRecentFiles(limit: Int): Flow<List<TextFile>> {
+        return fileDao.getRecentFiles(limit).map { entities ->
+            entities.map { entity ->
+                TextFile(
+                    name = entity.fileName,
+                    path = entity.absolutePath,
+                    content = "",
+                    isReadOnly = entity.isReadOnly
+                )
+            }
+        }
+    }
+
+    private fun getFileNameFromUri(uri: Uri): String? {
+        if (uri.scheme == "content") {
+            val cursor = context.contentResolver.query(uri, null, null, null, null)
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex != -1) {
+                        return it.getString(nameIndex)
+                    }
+                }
+            }
+        }
+        return uri.path?.let { File(it).name }
     }
 }
 
