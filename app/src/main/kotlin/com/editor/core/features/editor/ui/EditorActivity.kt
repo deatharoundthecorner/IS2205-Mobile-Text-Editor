@@ -94,6 +94,21 @@ class EditorActivity : AppCompatActivity() {
     private var isReadOnlyMode = false
     private var originalKeyListener: android.text.method.KeyListener? = null
 
+    // Syntax Highlighting variables
+    private enum class SyntaxMode { PLAIN_TEXT, KOTLIN, MARKDOWN }
+    private var currentSyntaxMode = SyntaxMode.PLAIN_TEXT
+    private var isApplyingSyntaxHighlight = false
+    private var syntaxHighlightJob: kotlinx.coroutines.Job? = null
+
+    private val kotlinKeywordRegex = Regex("\\b(fun|val|var|class|object|if|else|for|while|return|import|package|when|data|private|public|override)\\b")
+    private val kotlinCommentRegex = Regex("//.*")
+    private val kotlinStringRegex = Regex("\".*?\"")
+
+    private val markdownHeadingRegex = Regex("(?m)^#+.*")
+    private val markdownBoldRegex = Regex("\\*\\*.*?\\*\\*")
+    private val markdownCodeRegex = Regex("`[^`\\n]+`")
+    private val markdownListRegex = Regex("(?m)^[ \\t]*([-*])[ \\t]+.*")
+
     private var currentFilePath: String? = null
 
     // Undo/Redo tracking properties
@@ -138,7 +153,7 @@ class EditorActivity : AppCompatActivity() {
         private var lastSelectionEnd: Int = 0
 
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
-            if (!isRestoringState) {
+            if (!isRestoringState && !isApplyingSyntaxHighlight) {
                 lastText = s?.toString() ?: ""
                 lastSelectionStart = editText.selectionStart
                 lastSelectionEnd = editText.selectionEnd
@@ -146,7 +161,7 @@ class EditorActivity : AppCompatActivity() {
         }
 
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-            if (isRestoringState) return
+            if (isRestoringState || isApplyingSyntaxHighlight) return
 
             val textStr = s?.toString() ?: ""
             if (lastText != textStr) {
@@ -158,6 +173,8 @@ class EditorActivity : AppCompatActivity() {
                 lastText = textStr
                 updateUndoRedoButtons()
                 invalidateOptionsMenu()
+                
+                scheduleSyntaxHighlight()
             }
         }
 
@@ -401,6 +418,15 @@ class EditorActivity : AppCompatActivity() {
                             clearRecoveryCache()
                             startAutoCacheTimer()
                         }
+                        // Auto-detect syntax mode from extension
+                        val fileNameLower = state.file.name.lowercase()
+                        currentSyntaxMode = when {
+                            fileNameLower.endsWith(".kt") || fileNameLower.endsWith(".kotlin") -> SyntaxMode.KOTLIN
+                            fileNameLower.endsWith(".md") || fileNameLower.endsWith(".markdown") -> SyntaxMode.MARKDOWN
+                            else -> SyntaxMode.PLAIN_TEXT
+                        }
+                        applySyntaxHighlight()
+
                         invalidateOptionsMenu()
 
                         state.message?.let { message ->
@@ -490,6 +516,11 @@ class EditorActivity : AppCompatActivity() {
 
             R.id.action_read_only -> {
                 setReadOnly(!isReadOnlyMode)
+                true
+            }
+
+            R.id.action_syntax_mode -> {
+                showSyntaxModeSelectionDialog()
                 true
             }
 
@@ -999,6 +1030,180 @@ class EditorActivity : AppCompatActivity() {
 
         // Redraw options menu to update state checkable status
         invalidateOptionsMenu()
+    }
+
+    private fun scheduleSyntaxHighlight() {
+        syntaxHighlightJob?.cancel()
+        syntaxHighlightJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(300)
+            applySyntaxHighlight()
+        }
+    }
+
+    private fun applySyntaxHighlight() {
+        if (currentSyntaxMode == SyntaxMode.PLAIN_TEXT) {
+            clearAllSyntaxSpans()
+            return
+        }
+
+        isApplyingSyntaxHighlight = true
+        val text = editText.editableText
+        val cursorStart = editText.selectionStart
+        val cursorEnd = editText.selectionEnd
+
+        // Clear existing syntax styling spans
+        val spans = text.getSpans(0, text.length, android.text.style.CharacterStyle::class.java)
+        for (span in spans) {
+            if (span is android.text.style.ForegroundColorSpan ||
+                span is android.text.style.StyleSpan ||
+                span is android.text.style.TypefaceSpan) {
+                text.removeSpan(span)
+            }
+        }
+
+        if (currentSyntaxMode == SyntaxMode.KOTLIN) {
+            applyKotlinHighlighting(text)
+        } else if (currentSyntaxMode == SyntaxMode.MARKDOWN) {
+            applyMarkdownHighlighting(text)
+        }
+
+        // Restore cursor
+        try {
+            editText.setSelection(cursorStart.coerceIn(0, text.length), cursorEnd.coerceIn(0, text.length))
+        } catch (e: Exception) {
+            // Safety guard
+        }
+
+        isApplyingSyntaxHighlight = false
+    }
+
+    private fun clearAllSyntaxSpans() {
+        isApplyingSyntaxHighlight = true
+        val text = editText.editableText
+        val spans = text.getSpans(0, text.length, android.text.style.CharacterStyle::class.java)
+        for (span in spans) {
+            if (span is android.text.style.ForegroundColorSpan ||
+                span is android.text.style.StyleSpan ||
+                span is android.text.style.TypefaceSpan) {
+                text.removeSpan(span)
+            }
+        }
+        isApplyingSyntaxHighlight = false
+    }
+
+    private fun applyKotlinHighlighting(text: android.text.Spannable) {
+        // 1. Keywords
+        kotlinKeywordRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#2196F3")), // Blue
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            text.setSpan(
+                android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        // 2. Strings
+        kotlinStringRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#4CAF50")), // Green
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        // 3. Comments
+        kotlinCommentRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#9E9E9E")), // Gray
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+    }
+
+    private fun applyMarkdownHighlighting(text: android.text.Spannable) {
+        // 1. Headings
+        markdownHeadingRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#9C27B0")), // Purple
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            text.setSpan(
+                android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        // 2. Bold
+        markdownBoldRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        // 3. Inline Code
+        markdownCodeRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.TypefaceSpan("monospace"),
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            text.setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#E91E63")), // Pink
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        // 4. Lists
+        markdownListRegex.findAll(text).forEach { match ->
+            text.setSpan(
+                android.text.style.ForegroundColorSpan(android.graphics.Color.parseColor("#FF9800")), // Orange
+                match.range.first,
+                match.range.last + 1,
+                android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+    }
+
+    private fun showSyntaxModeSelectionDialog() {
+        val modes = arrayOf("Plain Text", "Kotlin", "Markdown")
+        val checkedItem = currentSyntaxMode.ordinal
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_syntax_mode_title)
+            .setSingleChoiceItems(modes, checkedItem) { dialog, which ->
+                currentSyntaxMode = SyntaxMode.values()[which]
+                applySyntaxHighlight()
+
+                val modeName = modes[which]
+                Toast.makeText(
+                    this@EditorActivity,
+                    getString(R.string.msg_syntax_mode_changed, modeName),
+                    Toast.LENGTH_SHORT
+                ).show()
+
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
     }
 
     override fun onResume() {

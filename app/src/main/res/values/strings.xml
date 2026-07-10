@@ -43,4 +43,7 @@
     <string name="msg_readonly_blocked_save">Cannot save: Read-only mode is active</string>
     <string name="msg_readonly_blocked_version">Cannot save versions: Read-only mode is active</string>
     <string name="msg_readonly_blocked_restore">Cannot restore version: Read-only mode is active</string>
+    <string name="action_syntax_mode">Syntax Mode...</string>
+    <string name="dialog_syntax_mode_title">Select Syntax Highlighting Mode</string>
+    <string name="msg_syntax_mode_changed">Syntax mode changed to %1$s</string>
 </resources>

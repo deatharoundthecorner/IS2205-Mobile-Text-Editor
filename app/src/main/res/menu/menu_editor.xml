@@ -58,6 +58,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/action_syntax_mode"
+        android:title="@string/action_syntax_mode"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_encoding"
         android:title="@string/action_encoding"
         app:showAsAction="never" />
