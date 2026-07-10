@@ -14,6 +14,7 @@ import com.editor.core.R
 import com.editor.core.data.local.AppDatabase
 import com.editor.core.data.repository.DiskFileRepository
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -84,6 +85,10 @@ class EditorActivity : AppCompatActivity() {
     // Toolbar Undo/Redo views
     private lateinit var btnToolbarUndo: android.widget.ImageButton
     private lateinit var btnToolbarRedo: android.widget.ImageButton
+
+    // Cache recovery variables
+    private var autoCacheJob: kotlinx.coroutines.Job? = null
+    private val recoveryCacheFile by lazy { java.io.File(cacheDir, "recovery_cache.tmp") }
 
     private var currentFilePath: String? = null
 
@@ -311,13 +316,15 @@ class EditorActivity : AppCompatActivity() {
             }
         }
 
-        // Load file if provided in intent, otherwise trigger new blank document flow
-        val filePath = intent.getStringExtra("file_path")
-        if (filePath != null) {
-            currentFilePath = filePath
-            viewModel.openFile(filePath)
-        } else {
-            viewModel.createNewDocument()
+        // Check recovery cache and restore if desired, otherwise execute normal load
+        checkAndRestoreRecovery {
+            val filePath = intent.getStringExtra("file_path")
+            if (filePath != null) {
+                currentFilePath = filePath
+                viewModel.openFile(filePath)
+            } else {
+                viewModel.createNewDocument()
+            }
         }
     }
 
@@ -352,6 +359,10 @@ class EditorActivity : AppCompatActivity() {
                         
                         currentFilePath = state.file.path
                         supportActionBar?.title = state.file.name
+
+                        // Refresh recovery state cache since text is synced with storage
+                        clearRecoveryCache()
+                        startAutoCacheTimer()
 
                         state.message?.let { message ->
                             Toast.makeText(this@EditorActivity, message, Toast.LENGTH_SHORT)
@@ -774,7 +785,101 @@ class EditorActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun startAutoCacheTimer() {
+        stopAutoCacheTimer()
+        autoCacheJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            while (isActive) {
+                kotlinx.coroutines.delay(10000)
+                val path = currentFilePath
+                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    editText.text.toString()
+                }
+
+                if (path != null && text.isNotEmpty()) {
+                    try {
+                        recoveryCacheFile.writeText("$path\n$text")
+                        android.util.Log.d("EditorActivity", "Auto-cached active text buffer")
+                    } catch (e: Exception) {
+                        android.util.Log.e("EditorActivity", "Auto-cache write failure", e)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopAutoCacheTimer() {
+        autoCacheJob?.cancel()
+        autoCacheJob = null
+    }
+
+    private fun clearRecoveryCache() {
+        try {
+            if (recoveryCacheFile.exists()) {
+                recoveryCacheFile.delete()
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("EditorActivity", "Recovery cache clear failure", e)
+        }
+    }
+
+    private fun checkAndRestoreRecovery(onNoRecovery: () -> Unit) {
+        if (!recoveryCacheFile.exists()) {
+            onNoRecovery()
+            return
+        }
+
+        try {
+            val lines = recoveryCacheFile.readLines()
+            if (lines.isEmpty()) {
+                clearRecoveryCache()
+                onNoRecovery()
+                return
+            }
+
+            val path = lines[0]
+            val content = lines.drop(1).joinToString("\n")
+
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(R.string.dialog_recovery_title)
+                .setMessage(R.string.dialog_recovery_message)
+                .setCancelable(false)
+                .setPositiveButton(R.string.btn_restore) { dialog, _ ->
+                    currentFilePath = path
+                    editText.setText(content)
+
+                    val name = getFileNameFromUri(android.net.Uri.parse(path)) ?: "document.txt"
+                    supportActionBar?.title = name
+                    textWatcher.forceRecordInitialState(content)
+
+                    clearRecoveryCache()
+                    startAutoCacheTimer()
+
+                    Toast.makeText(this, R.string.msg_recovery_restored, Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.btn_discard) { dialog, _ ->
+                    clearRecoveryCache()
+                    Toast.makeText(this, R.string.msg_recovery_discarded, Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    onNoRecovery()
+                }
+                .show()
+        } catch (e: Exception) {
+            android.util.Log.e("EditorActivity", "Recovery restore failed, clearing cache", e)
+            clearRecoveryCache()
+            onNoRecovery()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (currentFilePath != null) {
+            startAutoCacheTimer()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
+        stopAutoCacheTimer()
     }
 }
