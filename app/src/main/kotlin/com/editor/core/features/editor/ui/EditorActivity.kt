@@ -673,6 +673,10 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun performUndo() {
+        if (isReadOnlyMode) {
+            Toast.makeText(this, R.string.msg_readonly_blocked_save, Toast.LENGTH_SHORT).show()
+            return
+        }
         val currentState = TextState(
             text = editText.text.toString(),
             selectionStart = editText.selectionStart,
@@ -688,6 +692,10 @@ class EditorActivity : AppCompatActivity() {
     }
 
     private fun performRedo() {
+        if (isReadOnlyMode) {
+            Toast.makeText(this, R.string.msg_readonly_blocked_save, Toast.LENGTH_SHORT).show()
+            return
+        }
         val currentState = TextState(
             text = editText.text.toString(),
             selectionStart = editText.selectionStart,
@@ -806,7 +814,7 @@ class EditorActivity : AppCompatActivity() {
             .setPositiveButton(R.string.btn_save) { dialog, _ ->
                 val commitMessage = input.text.toString().trim()
                 if (commitMessage.isNotEmpty()) {
-                    viewModel.saveVersion(commitMessage)
+                    viewModel.saveVersion(commitMessage, editText.text.toString())
                 } else {
                     Toast.makeText(this, "Description cannot be empty", Toast.LENGTH_SHORT).show()
                 }
@@ -1208,7 +1216,7 @@ class EditorActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (currentFilePath != null) {
+        if (currentFilePath != null && !isReadOnlyMode) {
             startAutoCacheTimer()
         }
     }

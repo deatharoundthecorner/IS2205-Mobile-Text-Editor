@@ -173,7 +173,7 @@ class EditorViewModel(
      *
      * @param commitMessage Human-readable description
      */
-    fun saveVersion(commitMessage: String) {
+    fun saveVersion(commitMessage: String, currentContent: String) {
         val currentState = _uiState.value
         if (currentState is EditorUiState.Success) {
             val path = currentState.file.path
@@ -182,7 +182,7 @@ class EditorViewModel(
             viewModelScope.launch {
                 _uiState.value = EditorUiState.Loading
                 val result = runCatching {
-                    repository.saveVersionSnapshot(path, commitMessage, _encoding.value)
+                    repository.saveVersionSnapshot(path, commitMessage, _encoding.value, currentContent)
                 }
                 _uiState.value = result.fold(
                     onSuccess = {

@@ -136,12 +136,13 @@ class DiskFileRepository(
     override suspend fun saveVersionSnapshot(
         path: String,
         commitMessage: String,
-        encoding: String
+        encoding: String,
+        currentContent: String?
     ): Unit = withContext(Dispatchers.IO) {
         require(path.isNotBlank()) { "File path cannot be blank" }
         require(commitMessage.isNotBlank()) { "Commit message cannot be blank" }
 
-        val currentContent = if (path.startsWith("content://")) {
+        val finalContent = currentContent ?: if (path.startsWith("content://")) {
             val uri = Uri.parse(path)
             val inputStream = context.contentResolver.openInputStream(uri)
                 ?: throw IOException("Failed to read file for snapshot: $path")
@@ -174,10 +175,10 @@ class DiskFileRepository(
         // Compute incremental patch (delta) from the latest version's full text
         val patch = if (previousVersionListAsc.isNotEmpty()) {
             runCatching {
-                DiffEngine.computeDiff(lastVersionFullText, currentContent)
+                DiffEngine.computeDiff(lastVersionFullText, finalContent)
             }.getOrElse { "" }
         } else {
-            currentContent // First version stores full text
+            finalContent // First version stores full text
         }
 
         android.util.Log.d("DiskFileRepository", "Computed incremental patch for $path: $patch")

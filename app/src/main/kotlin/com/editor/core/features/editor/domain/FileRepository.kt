@@ -41,7 +41,12 @@ interface FileRepository {
      * @param encoding The text encoding format (e.g. UTF-8, UTF-16)
      * @throws IllegalArgumentException if path is invalid or not found
      */
-    suspend fun saveVersionSnapshot(path: String, commitMessage: String, encoding: String = "UTF-8")
+    suspend fun saveVersionSnapshot(
+        path: String,
+        commitMessage: String,
+        encoding: String = "UTF-8",
+        currentContent: String? = null
+    )
 
     /**
      * Retrieves complete version history for a file in reverse chronological order.

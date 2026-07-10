@@ -23,8 +23,24 @@ interface FileDao {
      * @param file FileEntity to persist
      * @return Row ID of inserted/updated record
      */
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOrUpdateFile(file: FileEntity): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFileIgnore(file: FileEntity): Long
+
+    @androidx.room.Update
+    suspend fun updateFile(file: FileEntity): Int
+
+    @Query("SELECT rowid FROM files WHERE absolute_path = :absolutePath LIMIT 1")
+    suspend fun getRowIdByPath(absolutePath: String): Long?
+
+    @Transaction
+    suspend fun insertOrUpdateFile(file: FileEntity): Long {
+        val id = insertFileIgnore(file)
+        if (id == -1L) {
+            updateFile(file)
+            return getRowIdByPath(file.absolutePath) ?: -1L
+        }
+        return id
+    }
 
     /**
      * Retrieves a file record by its absolute path.
