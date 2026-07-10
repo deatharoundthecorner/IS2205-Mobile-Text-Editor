@@ -37,4 +37,10 @@
     <string name="btn_discard">Discard</string>
     <string name="msg_recovery_restored">Unsaved changes restored.</string>
     <string name="msg_recovery_discarded">Recovery cache cleared.</string>
+    <string name="action_read_only">Read Only</string>
+    <string name="msg_readonly_enabled">Read-only mode enabled</string>
+    <string name="msg_readonly_disabled">Read-only mode disabled</string>
+    <string name="msg_readonly_blocked_save">Cannot save: Read-only mode is active</string>
+    <string name="msg_readonly_blocked_version">Cannot save versions: Read-only mode is active</string>
+    <string name="msg_readonly_blocked_restore">Cannot restore version: Read-only mode is active</string>
 </resources>
