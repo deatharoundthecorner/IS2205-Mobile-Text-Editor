@@ -22,8 +22,8 @@
             android:background="?attr/colorPrimary"
             android:elevation="4dp"
             app:navigationIcon="@drawable/ic_back"
-            app:theme="@style/ThemeOverlay.AppCompat.Dark.ActionBar"
-            app:popupTheme="@style/ThemeOverlay.AppCompat.Light" />
+            app:theme="@style/ThemeOverlay.TextEditor.Toolbar"
+            app:popupTheme="@style/ThemeOverlay.TextEditor.PopupMenu" />
 
     </com.google.android.material.appbar.AppBarLayout>
 

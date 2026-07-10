@@ -74,6 +74,15 @@ interface FileDao {
     suspend fun deleteVersionsByPath(filePath: String): Int
 
     /**
+     * Retrieves the most recently opened/saved files ordered by last modified timestamp.
+     *
+     * @param limit Maximum number of records to return
+     * @return Flow emitting list of recent files
+     */
+    @Query("SELECT * FROM files ORDER BY last_modified DESC LIMIT :limit")
+    fun getRecentFiles(limit: Int): Flow<List<FileEntity>>
+
+    /**
      * Transactional operation to update file metadata and create a version snapshot.
      * Ensures atomic consistency between file record and version history.
      *
