@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import com.editor.core.R
 import com.editor.core.data.local.AppDatabase
 import com.editor.core.data.repository.DiskFileRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -431,6 +432,16 @@ class EditorActivity : AppCompatActivity() {
                 true
             }
 
+            R.id.action_save_version -> {
+                showSaveVersionDialog()
+                true
+            }
+
+            R.id.action_version_history -> {
+                showVersionHistoryDialog()
+                true
+            }
+
             R.id.action_search -> {
                 searchPanel.visibility = if (searchPanel.visibility == android.view.View.VISIBLE) {
                     android.view.View.GONE
@@ -656,6 +667,111 @@ class EditorActivity : AppCompatActivity() {
             }
         }
         highlightCurrentMatch()
+    }
+
+    private fun showSaveVersionDialog() {
+        val filePath = currentFilePath
+        if (filePath == null || filePath == "unsaved://new_document") {
+            Toast.makeText(this, "Please save the file first before creating a version snapshot", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val input = android.widget.EditText(this)
+        input.hint = getString(R.string.prompt_save_version_hint)
+
+        val container = android.widget.FrameLayout(this)
+        val params = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        val margin = (16 * resources.displayMetrics.density).toInt()
+        params.setMargins(margin, margin / 2, margin, margin / 2)
+        input.layoutParams = params
+        container.addView(input)
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.prompt_save_version_title)
+            .setMessage(R.string.prompt_save_version_message)
+            .setView(container)
+            .setPositiveButton(R.string.btn_save) { dialog, _ ->
+                val commitMessage = input.text.toString().trim()
+                if (commitMessage.isNotEmpty()) {
+                    viewModel.saveVersion(commitMessage)
+                } else {
+                    Toast.makeText(this, "Description cannot be empty", Toast.LENGTH_SHORT).show()
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    private fun showVersionHistoryDialog() {
+        val filePath = currentFilePath
+        if (filePath == null || filePath == "unsaved://new_document") {
+            Toast.makeText(this, "No file loaded", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        lifecycleScope.launch {
+            val versions = viewModel.getVersionHistory(filePath).first()
+
+            if (versions.isEmpty()) {
+                Toast.makeText(this@EditorActivity, R.string.msg_no_versions, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+            val items = versions.map { version ->
+                val dateStr = dateFormat.format(java.util.Date(version.timestamp))
+                "v${version.versionId}: ${version.commitMessage}\n($dateStr)"
+            }.toTypedArray()
+
+            androidx.appcompat.app.AlertDialog.Builder(this@EditorActivity)
+                .setTitle(R.string.dialog_version_history_title)
+                .setItems(items) { _, which ->
+                    showVersionDetailsDialog(versions[which])
+                }
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show()
+        }
+    }
+
+    private fun showVersionDetailsDialog(version: com.editor.core.features.editor.domain.FileVersion) {
+        val filePath = currentFilePath ?: return
+
+        val textView = android.widget.TextView(this)
+        textView.text = version.patchContent.ifBlank { "No changes (Identical content)" }
+        textView.typeface = android.graphics.Typeface.MONOSPACE
+        textView.textSize = 13f
+
+        val scroll = android.widget.ScrollView(this)
+        val margin = (16 * resources.displayMetrics.density).toInt()
+        textView.setPadding(margin, margin, margin, margin)
+        scroll.addView(textView)
+
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(getString(R.string.dialog_diff_title, "v${version.versionId}"))
+            .setView(scroll)
+            .setPositiveButton(R.string.btn_restore) { dialog, _ ->
+                lifecycleScope.launch {
+                    try {
+                        val reconstructedText = viewModel.getVersionContent(filePath, version.versionId)
+                        viewModel.rollBackToVersion(
+                            filePath,
+                            reconstructedText,
+                            "Rollback to version ${version.versionId}: ${version.commitMessage}"
+                        )
+                        Toast.makeText(this@EditorActivity, "Version restored successfully", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(this@EditorActivity, R.string.msg_error_rollback, Toast.LENGTH_LONG).show()
+                        android.util.Log.e("EditorActivity", "Restore failure", e)
+                    }
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
     }
 
     override fun onPause() {

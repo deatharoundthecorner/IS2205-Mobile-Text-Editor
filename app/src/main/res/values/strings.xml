@@ -20,4 +20,16 @@
     <string name="desc_prev">Previous match</string>
     <string name="desc_next">Next match</string>
     <string name="desc_close">Close search</string>
+    <string name="action_save_version">Save Version...</string>
+    <string name="action_version_history">Version History...</string>
+    <string name="prompt_save_version_title">Save Version Snapshot</string>
+    <string name="prompt_save_version_message">Enter a description or commit message for this version:</string>
+    <string name="prompt_save_version_hint">Commit message</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_restore">Restore</string>
+    <string name="dialog_version_history_title">Version History</string>
+    <string name="dialog_diff_title">Diff: %1$s</string>
+    <string name="msg_no_versions">No version history found for this file.</string>
+    <string name="msg_error_rollback">Error: Failed to apply version rollback patches.</string>
 </resources>

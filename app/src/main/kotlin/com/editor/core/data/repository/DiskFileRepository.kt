@@ -159,29 +159,59 @@ class DiskFileRepository(
             }
         }
 
-        // Get previous version to compute diff
-        val previousVersionList = fileDao.getVersionHistory(path)
+        // Get previous version history to compute diff
+        val previousVersionListDesc = fileDao.getVersionHistory(path)
             .firstOrNull() ?: emptyList()
-        val previousVersion = previousVersionList.firstOrNull()
+        val previousVersionListAsc = previousVersionListDesc.reversed()
 
-        // Compute incremental patch
-        val patch = previousVersion?.let { lastVersion ->
+        // Reconstruct the full content of the latest version
+        val lastVersionFullText = if (previousVersionListAsc.isNotEmpty()) {
+            reconstructVersionText(previousVersionListAsc, previousVersionListAsc.size - 1)
+        } else {
+            ""
+        }
+
+        // Compute incremental patch (delta) from the latest version's full text
+        val patch = if (previousVersionListAsc.isNotEmpty()) {
             runCatching {
-                DiffEngine.computeDiff(lastVersion.patchContent, currentContent)
+                DiffEngine.computeDiff(lastVersionFullText, currentContent)
             }.getOrElse { "" }
-        } ?: currentContent
+        } else {
+            currentContent // First version stores full text
+        }
 
         android.util.Log.d("DiskFileRepository", "Computed incremental patch for $path: $patch")
 
-        // Create and persist version entity
+        // Create and persist version entity with delta/patch
         val versionEntity = FileVersionEntity(
             filePath = path,
             timestamp = System.currentTimeMillis(),
-            patchContent = currentContent, // Store complete snapshot for reliability
+            patchContent = patch, // Store incremental patch (delta)
             commitMessage = commitMessage
         )
 
         fileDao.insertVersion(versionEntity)
+    }
+
+    override suspend fun getVersionContent(path: String, versionId: Long): String = withContext(Dispatchers.IO) {
+        val entities = fileDao.getVersionHistory(path).firstOrNull() ?: emptyList()
+        if (entities.isEmpty()) return@withContext ""
+
+        // Reverse to get ASC chronological order (oldest first)
+        val entitiesAsc = entities.reversed()
+        val targetIdx = entitiesAsc.indexOfFirst { it.versionId == versionId }
+        if (targetIdx == -1) return@withContext ""
+
+        reconstructVersionText(entitiesAsc, targetIdx)
+    }
+
+    private fun reconstructVersionText(versionsAsc: List<FileVersionEntity>, targetIndex: Int): String {
+        if (versionsAsc.isEmpty() || targetIndex !in versionsAsc.indices) return ""
+        var text = versionsAsc[0].patchContent // Version 1 is full text
+        for (i in 1..targetIndex) {
+            text = DiffEngine.applyPatch(text, versionsAsc[i].patchContent)
+        }
+        return text
     }
 
     override fun getVersionHistory(path: String): Flow<List<FileVersion>> {

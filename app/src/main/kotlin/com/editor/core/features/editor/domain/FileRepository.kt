@@ -53,6 +53,15 @@ interface FileRepository {
     fun getVersionHistory(path: String): Flow<List<FileVersion>>
 
     /**
+     * Reconstructs the complete text content of a specific version.
+     *
+     * @param path Absolute file path
+     * @param versionId The ID of the version to reconstruct
+     * @return Complete text content of that version
+     */
+    suspend fun getVersionContent(path: String, versionId: Long): String
+
+    /**
      * Retrieves list of recently opened/saved files.
      *
      * @param limit Max number of entries to return

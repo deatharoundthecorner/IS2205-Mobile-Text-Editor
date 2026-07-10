@@ -42,6 +42,16 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/action_save_version"
+        android:title="@string/action_save_version"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_version_history"
+        android:title="@string/action_version_history"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_encoding"
         android:title="@string/action_encoding"
         app:showAsAction="never" />

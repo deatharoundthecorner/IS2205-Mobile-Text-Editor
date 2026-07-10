@@ -168,6 +168,51 @@ class EditorViewModel(
     }
 
     /**
+     * Creates an explicit named version snapshot for the current active file.
+     * Reloads file metadata to sync snapshot history.
+     *
+     * @param commitMessage Human-readable description
+     */
+    fun saveVersion(commitMessage: String) {
+        val currentState = _uiState.value
+        if (currentState is EditorUiState.Success) {
+            val path = currentState.file.path
+            if (path == "unsaved://new_document") return
+
+            viewModelScope.launch {
+                _uiState.value = EditorUiState.Loading
+                val result = runCatching {
+                    repository.saveVersionSnapshot(path, commitMessage, _encoding.value)
+                }
+                _uiState.value = result.fold(
+                    onSuccess = {
+                        EditorUiState.Success(file = currentState.file, message = "Version saved successfully")
+                    },
+                    onFailure = { exception ->
+                        EditorUiState.Error(exception)
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * Reconstructs the full content of a specific historical version.
+     *
+     * @param path Absolute file path
+     * @param versionId Historical snapshot ID
+     * @return Complete text content of that version
+     */
+    suspend fun getVersionContent(path: String, versionId: Long): String {
+        return repository.getVersionContent(path, versionId)
+    }
+
+    /**
+     * Exposes the version history flow for the active file.
+     */
+    fun getVersionHistory(path: String) = repository.getVersionHistory(path)
+
+    /**
      * Clears the current UI state back to Idle.
      */
     fun clearError() {
