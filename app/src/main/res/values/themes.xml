@@ -27,9 +27,16 @@
         <item name="android:textColorPrimary">@android:color/white</item>
     </style>
 
-    <style name="ThemeOverlay.AppCompat.Dark.ActionBar" parent="ThemeOverlay.AppCompat.Dark">
+    <style name="ThemeOverlay.TextEditor.Toolbar" parent="ThemeOverlay.Material3.Dark">
         <item name="android:textColorPrimary">@android:color/white</item>
         <item name="actionMenuTextColor">@android:color/white</item>
+    </style>
+
+    <style name="ThemeOverlay.TextEditor.PopupMenu" parent="ThemeOverlay.Material3">
+        <item name="android:textColor">?attr/colorOnSurface</item>
+        <item name="android:textColorPrimary">?attr/colorOnSurface</item>
+        <item name="colorSurface">?attr/colorSurface</item>
+        <item name="android:colorBackground">?attr/colorSurface</item>
     </style>
 
 </resources>

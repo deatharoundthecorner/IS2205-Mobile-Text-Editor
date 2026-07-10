@@ -3,10 +3,35 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <item
+        android:id="@+id/action_new"
+        android:title="@string/action_new"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_open"
+        android:title="@string/action_open"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_save"
         android:title="@string/action_save"
         android:icon="@drawable/ic_save"
         app:showAsAction="ifRoom"
         android:contentDescription="@string/action_save_description" />
+
+    <item
+        android:id="@+id/action_save_as"
+        android:title="@string/action_save_as"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_recents"
+        android:title="@string/action_recents"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_encoding"
+        android:title="@string/action_encoding"
+        app:showAsAction="never" />
 
 </menu>

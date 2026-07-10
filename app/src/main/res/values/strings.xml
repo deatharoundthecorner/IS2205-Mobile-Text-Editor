@@ -4,4 +4,9 @@
     <string name="action_save">Save</string>
     <string name="action_save_description">Save current file</string>
     <string name="edit_hint">Enter text here...</string>
+    <string name="action_new">New File</string>
+    <string name="action_open">Open File...</string>
+    <string name="action_save_as">Save As...</string>
+    <string name="action_recents">Recent Files...</string>
+    <string name="action_encoding">Encoding (Current: %1$s)</string>
 </resources>

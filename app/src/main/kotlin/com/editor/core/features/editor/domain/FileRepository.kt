@@ -14,21 +14,23 @@ interface FileRepository {
      * Executes on IO dispatcher to avoid blocking the main thread.
      *
      * @param path Absolute file path to read
+     * @param encoding The text encoding format (e.g. UTF-8, UTF-16, US-ASCII)
      * @return TextFile domain object containing file metadata and content
      * @throws IllegalArgumentException if path is invalid
      * @throws IOException if file cannot be read
      */
-    suspend fun readFile(path: String): TextFile
+    suspend fun readFile(path: String, encoding: String = "UTF-8"): TextFile
 
     /**
      * Writes file content to storage and updates metadata.
      * Atomically persists the file and commits a version snapshot.
      *
      * @param file TextFile domain object to persist
+     * @param encoding The text encoding format (e.g. UTF-8, UTF-16, US-ASCII)
      * @throws IllegalStateException if file is marked as read-only
      * @throws IOException if write operation fails
      */
-    suspend fun writeFile(file: TextFile)
+    suspend fun writeFile(file: TextFile, encoding: String = "UTF-8")
 
     /**
      * Creates a versioned snapshot of the current file state.
@@ -36,9 +38,10 @@ interface FileRepository {
      *
      * @param path Absolute file path
      * @param commitMessage Human-readable version description
+     * @param encoding The text encoding format (e.g. UTF-8, UTF-16)
      * @throws IllegalArgumentException if path is invalid or not found
      */
-    suspend fun saveVersionSnapshot(path: String, commitMessage: String)
+    suspend fun saveVersionSnapshot(path: String, commitMessage: String, encoding: String = "UTF-8")
 
     /**
      * Retrieves complete version history for a file in reverse chronological order.
@@ -48,6 +51,14 @@ interface FileRepository {
      * @return Flow emitting list of version snapshots ordered by timestamp DESC
      */
     fun getVersionHistory(path: String): Flow<List<FileVersion>>
+
+    /**
+     * Retrieves list of recently opened/saved files.
+     *
+     * @param limit Max number of entries to return
+     * @return Flow of text file metadata (content is empty)
+     */
+    fun getRecentFiles(limit: Int = 10): Flow<List<TextFile>>
 }
 
 /**
