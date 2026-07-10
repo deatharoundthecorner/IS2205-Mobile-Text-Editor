@@ -9,4 +9,15 @@
     <string name="action_save_as">Save As...</string>
     <string name="action_recents">Recent Files...</string>
     <string name="action_encoding">Encoding (Current: %1$s)</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="action_search">Find &amp; Replace</string>
+    <string name="action_word_wrap">Word Wrap</string>
+    <string name="search_hint">Find text...</string>
+    <string name="replace_hint">Replace with...</string>
+    <string name="btn_replace">Replace</string>
+    <string name="btn_replace_all">All</string>
+    <string name="desc_prev">Previous match</string>
+    <string name="desc_next">Next match</string>
+    <string name="desc_close">Close search</string>
 </resources>

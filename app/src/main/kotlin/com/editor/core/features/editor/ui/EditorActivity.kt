@@ -16,6 +16,54 @@ import com.editor.core.data.repository.DiskFileRepository
 import kotlinx.coroutines.launch
 
 /**
+ * Represent a snapshot of text and selection indices for undo/redo.
+ */
+private data class TextState(
+    val text: String,
+    val selectionStart: Int,
+    val selectionEnd: Int
+)
+
+/**
+ * Manage undo and redo state stacks with capacity limitations.
+ */
+private class UndoRedoManager(private val maxCapacity: Int = 100) {
+    private val undoStack = java.util.Stack<TextState>()
+    private val redoStack = java.util.Stack<TextState>()
+
+    fun canUndo(): Boolean = undoStack.isNotEmpty()
+    fun canRedo(): Boolean = redoStack.isNotEmpty()
+
+    fun pushState(state: TextState) {
+        val current = undoStack.lastOrNull()
+        if (current == null || current.text != state.text) {
+            undoStack.push(state)
+            if (undoStack.size > maxCapacity) {
+                undoStack.removeAt(0)
+            }
+            redoStack.clear()
+        }
+    }
+
+    fun undo(currentState: TextState): TextState? {
+        if (!canUndo()) return null
+        redoStack.push(currentState)
+        return undoStack.pop()
+    }
+
+    fun redo(currentState: TextState): TextState? {
+        if (!canRedo()) return null
+        undoStack.push(currentState)
+        return redoStack.pop()
+    }
+
+    fun clear() {
+        undoStack.clear()
+        redoStack.clear()
+    }
+}
+
+/**
  * Main editor activity implementing Material 3 design.
  * Uses ViewBinding for safe view access.
  * Manages file operations through EditorViewModel with lifecycle-aware coroutines.
@@ -27,7 +75,28 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var viewModel: EditorViewModel
 
+    // Search and Replace Panel views
+    private lateinit var searchPanel: android.view.View
+    private lateinit var searchQuery: EditText
+    private lateinit var replaceText: EditText
+
+    // Toolbar Undo/Redo views
+    private lateinit var btnToolbarUndo: android.widget.ImageButton
+    private lateinit var btnToolbarRedo: android.widget.ImageButton
+
     private var currentFilePath: String? = null
+
+    // Undo/Redo tracking properties
+    private val undoRedoManager = UndoRedoManager()
+    private var isRestoringState = false
+
+    // Search navigation state
+    private var searchMatches = mutableListOf<Int>()
+    private var currentMatchIndex = -1
+    private var lastSearchQuery = ""
+
+    // Wrap state
+    private var isWordWrapEnabled = true
 
     // SAF launcher for opening files
     private val openDocumentLauncher = registerForActivityResult(
@@ -50,6 +119,55 @@ class EditorActivity : AppCompatActivity() {
             val displayName = getFileNameFromUri(it) ?: "document.txt"
             val content = editText.text.toString()
             viewModel.saveFile(displayName, it.toString(), content)
+        }
+    }
+
+    private val textWatcher = object : android.text.TextWatcher {
+        private var lastText: String = ""
+        private var lastSelectionStart: Int = 0
+        private var lastSelectionEnd: Int = 0
+
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+            if (!isRestoringState) {
+                lastText = s?.toString() ?: ""
+                lastSelectionStart = editText.selectionStart
+                lastSelectionEnd = editText.selectionEnd
+            }
+        }
+
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+            if (isRestoringState) return
+
+            val textStr = s?.toString() ?: ""
+            if (lastText != textStr) {
+                undoRedoManager.pushState(TextState(
+                    text = lastText,
+                    selectionStart = lastSelectionStart,
+                    selectionEnd = lastSelectionEnd
+                ))
+                lastText = textStr
+                updateUndoRedoButtons()
+                invalidateOptionsMenu()
+            }
+        }
+
+        override fun afterTextChanged(s: android.text.Editable?) {}
+
+        fun forceRecordInitialState(text: String) {
+            lastText = text
+            lastSelectionStart = 0
+            lastSelectionEnd = 0
+            undoRedoManager.clear()
+            updateUndoRedoButtons()
+            invalidateOptionsMenu()
+        }
+
+        fun syncCurrentText(text: String) {
+            lastText = text
+            lastSelectionStart = editText.selectionStart
+            lastSelectionEnd = editText.selectionEnd
+            updateUndoRedoButtons()
+            invalidateOptionsMenu()
         }
     }
 
@@ -86,6 +204,28 @@ class EditorActivity : AppCompatActivity() {
         editText = findViewById(R.id.editText)
         progressBar = findViewById(R.id.progressBar)
 
+        searchPanel = findViewById(R.id.searchPanel)
+        searchQuery = findViewById(R.id.searchQuery)
+        replaceText = findViewById(R.id.replaceText)
+
+        val btnFindPrev = findViewById<android.view.View>(R.id.btnFindPrev)
+        val btnFindNext = findViewById<android.view.View>(R.id.btnFindNext)
+        val btnCloseSearch = findViewById<android.view.View>(R.id.btnCloseSearch)
+        val btnReplace = findViewById<android.view.View>(R.id.btnReplace)
+        val btnReplaceAll = findViewById<android.view.View>(R.id.btnReplaceAll)
+
+        btnToolbarUndo = findViewById(R.id.btnToolbarUndo)
+        btnToolbarRedo = findViewById(R.id.btnToolbarRedo)
+
+        btnToolbarUndo.setOnClickListener { performUndo() }
+        btnToolbarRedo.setOnClickListener { performRedo() }
+
+        // Setup TextWatcher for Undo/Redo logic
+        editText.addTextChangedListener(textWatcher)
+
+        // Initialize button enabled/alpha states
+        updateUndoRedoButtons()
+
         // Setup toolbar as action bar
         setSupportActionBar(toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
@@ -101,6 +241,74 @@ class EditorActivity : AppCompatActivity() {
 
         // Setup UI state collection
         setupUiStateCollection()
+
+        // Bind Search / Replace panel actions
+        btnCloseSearch.setOnClickListener {
+            searchPanel.visibility = android.view.View.GONE
+            editText.setSelection(editText.selectionStart)
+        }
+
+        searchQuery.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                performSearch(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+
+        btnFindNext.setOnClickListener { navigateMatches(forward = true) }
+        btnFindPrev.setOnClickListener { navigateMatches(forward = false) }
+
+        btnReplace.setOnClickListener {
+            if (searchMatches.isEmpty() || currentMatchIndex !in searchMatches.indices) {
+                Toast.makeText(this, "No active match selected", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            recordUndoStateBeforeAction()
+
+            val start = searchMatches[currentMatchIndex]
+            val replacement = replaceText.text.toString()
+            
+            isRestoringState = true
+            editText.text.replace(start, start + lastSearchQuery.length, replacement)
+            editText.setSelection(start + replacement.length)
+            isRestoringState = false
+
+            textWatcher.syncCurrentText(editText.text.toString())
+            performSearch(lastSearchQuery)
+            if (searchMatches.isNotEmpty()) {
+                currentMatchIndex = currentMatchIndex.coerceIn(0, searchMatches.size - 1)
+                highlightCurrentMatch()
+            }
+            Toast.makeText(this, "Replaced", Toast.LENGTH_SHORT).show()
+        }
+
+        btnReplaceAll.setOnClickListener {
+            val query = searchQuery.text.toString()
+            if (query.isEmpty()) {
+                Toast.makeText(this, "Search query is empty", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            val text = editText.text.toString()
+            val replacement = replaceText.text.toString()
+
+            val newText = text.replace(query, replacement, ignoreCase = true)
+            if (newText != text) {
+                recordUndoStateBeforeAction()
+                isRestoringState = true
+                editText.setText(newText)
+                isRestoringState = false
+
+                textWatcher.syncCurrentText(newText)
+                editText.setSelection(newText.length)
+                performSearch(query)
+                Toast.makeText(this, "Replaced all occurrences", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "No matches found to replace", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         // Load file if provided in intent, otherwise trigger new blank document flow
         val filePath = intent.getStringExtra("file_path")
@@ -131,11 +339,15 @@ class EditorActivity : AppCompatActivity() {
                     is EditorUiState.Success -> {
                         progressBar.visibility = android.view.View.GONE
                         
-                        // Avoid triggering text changes if same to keep typing scroll position
                         val currentText = editText.text.toString()
                         if (currentText != state.file.content) {
+                            isRestoringState = true
                             editText.setText(state.file.content)
+                            isRestoringState = false
                         }
+                        
+                        // Set textWatcher initial state bounds
+                        textWatcher.forceRecordInitialState(state.file.content)
                         
                         currentFilePath = state.file.path
                         supportActionBar?.title = state.file.name
@@ -178,6 +390,9 @@ class EditorActivity : AppCompatActivity() {
         menu?.findItem(R.id.action_encoding)?.let { item ->
             item.title = getString(R.string.action_encoding, viewModel.encoding.value)
         }
+        menu?.findItem(R.id.action_word_wrap)?.let { item ->
+            item.isChecked = isWordWrapEnabled
+        }
         return super.onPrepareOptionsMenu(menu)
     }
 
@@ -216,6 +431,35 @@ class EditorActivity : AppCompatActivity() {
                 true
             }
 
+            R.id.action_search -> {
+                searchPanel.visibility = if (searchPanel.visibility == android.view.View.VISIBLE) {
+                    android.view.View.GONE
+                } else {
+                    android.view.View.VISIBLE
+                }
+                true
+            }
+
+            R.id.action_word_wrap -> {
+                isWordWrapEnabled = !isWordWrapEnabled
+                item.isChecked = isWordWrapEnabled
+                editText.setHorizontallyScrolling(!isWordWrapEnabled)
+
+                // Force layout update so the wrap configuration recalculates bounds
+                val selectionStart = editText.selectionStart
+                val selectionEnd = editText.selectionEnd
+                val inputType = editText.inputType
+                editText.inputType = inputType
+                editText.setSelection(selectionStart, selectionEnd)
+
+                Toast.makeText(
+                    this,
+                    if (isWordWrapEnabled) "Word Wrap Enabled" else "Word Wrap Disabled",
+                    Toast.LENGTH_SHORT
+                ).show()
+                true
+            }
+
             android.R.id.home -> {
                 finish()
                 true
@@ -225,10 +469,6 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Saves the current file content through ViewModel.
-     * Extracts content from EditText and triggers save operation.
-     */
     private fun saveCurrentFile() {
         val filePath = currentFilePath
         if (filePath == null || filePath == "unsaved://new_document") {
@@ -293,6 +533,129 @@ class EditorActivity : AppCompatActivity() {
             }
         }
         return uri.path?.let { java.io.File(it).name }
+    }
+
+    private fun updateUndoRedoButtons() {
+        val canUndo = undoRedoManager.canUndo()
+        val canRedo = undoRedoManager.canRedo()
+
+        btnToolbarUndo.isEnabled = canUndo
+        btnToolbarUndo.alpha = if (canUndo) 1.0f else 0.5f
+
+        btnToolbarRedo.isEnabled = canRedo
+        btnToolbarRedo.alpha = if (canRedo) 1.0f else 0.5f
+    }
+
+    private fun applyTextState(state: TextState) {
+        isRestoringState = true
+        editText.setText(state.text)
+        try {
+            val start = state.selectionStart.coerceIn(0, state.text.length)
+            val end = state.selectionEnd.coerceIn(0, state.text.length)
+            editText.setSelection(start, end)
+        } catch (e: Exception) {
+            editText.setSelection(state.text.length)
+        }
+        textWatcher.syncCurrentText(state.text)
+        isRestoringState = false
+    }
+
+    private fun performUndo() {
+        val currentState = TextState(
+            text = editText.text.toString(),
+            selectionStart = editText.selectionStart,
+            selectionEnd = editText.selectionEnd
+        )
+        val previousState = undoRedoManager.undo(currentState)
+        if (previousState != null) {
+            applyTextState(previousState)
+            Toast.makeText(this, "Undo", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Nothing to undo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun performRedo() {
+        val currentState = TextState(
+            text = editText.text.toString(),
+            selectionStart = editText.selectionStart,
+            selectionEnd = editText.selectionEnd
+        )
+        val nextState = undoRedoManager.redo(currentState)
+        if (nextState != null) {
+            applyTextState(nextState)
+            Toast.makeText(this, "Redo", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Nothing to redo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun recordUndoStateBeforeAction() {
+        undoRedoManager.pushState(TextState(
+            text = editText.text.toString(),
+            selectionStart = editText.selectionStart,
+            selectionEnd = editText.selectionEnd
+        ))
+    }
+
+    private fun performSearch(query: String, shouldHighlight: Boolean = true) {
+        val prevIndex = currentMatchIndex
+        searchMatches.clear()
+        currentMatchIndex = -1
+        lastSearchQuery = query
+
+        if (query.isEmpty()) return
+
+        val text = editText.text.toString()
+        var index = text.indexOf(query, 0, ignoreCase = true)
+        while (index != -1) {
+            searchMatches.add(index)
+            index = text.indexOf(query, index + query.length, ignoreCase = true)
+        }
+
+        if (searchMatches.isNotEmpty()) {
+            currentMatchIndex = if (prevIndex in searchMatches.indices) prevIndex else 0
+            if (shouldHighlight) {
+                highlightCurrentMatch()
+            }
+        }
+    }
+
+    private fun highlightCurrentMatch() {
+        if (currentMatchIndex in searchMatches.indices) {
+            val start = searchMatches[currentMatchIndex]
+            val end = start + lastSearchQuery.length
+            val textLength = editText.text.length
+
+            if (start >= 0 && end <= textLength) {
+                editText.requestFocus()
+                editText.setSelection(start, end)
+            } else {
+                // Bounds are invalid (text mutated under position). Refresh match positions.
+                performSearch(lastSearchQuery)
+            }
+        }
+    }
+
+    private fun navigateMatches(forward: Boolean) {
+        // Re-run search query to make sure match positions are fresh
+        performSearch(searchQuery.text.toString(), shouldHighlight = false)
+
+        if (searchMatches.isEmpty()) {
+            Toast.makeText(this, "No matches found", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (forward) {
+            currentMatchIndex = (currentMatchIndex + 1) % searchMatches.size
+        } else {
+            currentMatchIndex = if (currentMatchIndex <= 0) {
+                searchMatches.size - 1
+            } else {
+                currentMatchIndex - 1
+            }
+        }
+        highlightCurrentMatch()
     }
 
     override fun onPause() {
