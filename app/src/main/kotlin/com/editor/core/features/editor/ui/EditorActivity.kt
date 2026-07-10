@@ -90,6 +90,10 @@ class EditorActivity : AppCompatActivity() {
     private var autoCacheJob: kotlinx.coroutines.Job? = null
     private val recoveryCacheFile by lazy { java.io.File(cacheDir, "recovery_cache.tmp") }
 
+    // Read-only Mode variables
+    private var isReadOnlyMode = false
+    private var originalKeyListener: android.text.method.KeyListener? = null
+
     private var currentFilePath: String? = null
 
     // Undo/Redo tracking properties
@@ -266,6 +270,11 @@ class EditorActivity : AppCompatActivity() {
         btnFindPrev.setOnClickListener { navigateMatches(forward = false) }
 
         btnReplace.setOnClickListener {
+            if (isReadOnlyMode) {
+                Toast.makeText(this, R.string.msg_readonly_blocked_save, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
             if (searchMatches.isEmpty() || currentMatchIndex !in searchMatches.indices) {
                 Toast.makeText(this, "No active match selected", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -282,15 +291,20 @@ class EditorActivity : AppCompatActivity() {
             isRestoringState = false
 
             textWatcher.syncCurrentText(editText.text.toString())
-            performSearch(lastSearchQuery)
+            performSearch(lastSearchQuery, keepSearchFocus = true)
             if (searchMatches.isNotEmpty()) {
                 currentMatchIndex = currentMatchIndex.coerceIn(0, searchMatches.size - 1)
-                highlightCurrentMatch()
+                highlightCurrentMatch(keepSearchFocus = true)
             }
             Toast.makeText(this, "Replaced", Toast.LENGTH_SHORT).show()
         }
 
         btnReplaceAll.setOnClickListener {
+            if (isReadOnlyMode) {
+                Toast.makeText(this, R.string.msg_readonly_blocked_save, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
             val query = searchQuery.text.toString()
             if (query.isEmpty()) {
                 Toast.makeText(this, "Search query is empty", Toast.LENGTH_SHORT).show()
@@ -309,7 +323,7 @@ class EditorActivity : AppCompatActivity() {
 
                 textWatcher.syncCurrentText(newText)
                 editText.setSelection(newText.length)
-                performSearch(query)
+                performSearch(query, keepSearchFocus = true)
                 Toast.makeText(this, "Replaced all occurrences", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "No matches found to replace", Toast.LENGTH_SHORT).show()
@@ -358,11 +372,36 @@ class EditorActivity : AppCompatActivity() {
                         textWatcher.forceRecordInitialState(state.file.content)
                         
                         currentFilePath = state.file.path
-                        supportActionBar?.title = state.file.name
 
-                        // Refresh recovery state cache since text is synced with storage
-                        clearRecoveryCache()
-                        startAutoCacheTimer()
+                        // Initialize read-only mode from file system metadata quietly
+                        isReadOnlyMode = state.file.isReadOnly
+                        if (isReadOnlyMode) {
+                            if (editText.keyListener != null) {
+                                originalKeyListener = editText.keyListener
+                            }
+                            editText.keyListener = null
+                            supportActionBar?.title = "${state.file.name} [Read Only]"
+                            btnToolbarUndo.isEnabled = false
+                            btnToolbarUndo.alpha = 0.5f
+                            btnToolbarRedo.isEnabled = false
+                            btnToolbarRedo.alpha = 0.5f
+                            findViewById<android.view.View>(R.id.btnReplace)?.isEnabled = false
+                            findViewById<android.view.View>(R.id.btnReplaceAll)?.isEnabled = false
+                            stopAutoCacheTimer()
+                            clearRecoveryCache()
+                            Toast.makeText(this@EditorActivity, R.string.msg_readonly_enabled, Toast.LENGTH_SHORT).show()
+                        } else {
+                            if (originalKeyListener != null) {
+                                editText.keyListener = originalKeyListener
+                            }
+                            supportActionBar?.title = state.file.name
+                            updateUndoRedoButtons()
+                            findViewById<android.view.View>(R.id.btnReplace)?.isEnabled = true
+                            findViewById<android.view.View>(R.id.btnReplaceAll)?.isEnabled = true
+                            clearRecoveryCache()
+                            startAutoCacheTimer()
+                        }
+                        invalidateOptionsMenu()
 
                         state.message?.let { message ->
                             Toast.makeText(this@EditorActivity, message, Toast.LENGTH_SHORT)
@@ -405,6 +444,9 @@ class EditorActivity : AppCompatActivity() {
         menu?.findItem(R.id.action_word_wrap)?.let { item ->
             item.isChecked = isWordWrapEnabled
         }
+        menu?.findItem(R.id.action_read_only)?.let { item ->
+            item.isChecked = isReadOnlyMode
+        }
         return super.onPrepareOptionsMenu(menu)
     }
 
@@ -421,20 +463,33 @@ class EditorActivity : AppCompatActivity() {
             }
 
             R.id.action_save -> {
-                saveCurrentFile()
+                if (isReadOnlyMode) {
+                    Toast.makeText(this, R.string.msg_readonly_blocked_save, Toast.LENGTH_SHORT).show()
+                } else {
+                    saveCurrentFile()
+                }
                 true
             }
 
             R.id.action_save_as -> {
-                val defaultName = currentFilePath?.let {
-                    getFileNameFromUri(android.net.Uri.parse(it))
-                } ?: "unnamed.txt"
-                createDocumentLauncher.launch(defaultName)
+                if (isReadOnlyMode) {
+                    Toast.makeText(this, R.string.msg_readonly_blocked_save, Toast.LENGTH_SHORT).show()
+                } else {
+                    val defaultName = currentFilePath?.let {
+                        getFileNameFromUri(android.net.Uri.parse(it))
+                    } ?: "unnamed.txt"
+                    createDocumentLauncher.launch(defaultName)
+                }
                 true
             }
 
             R.id.action_recents -> {
                 showRecentFilesDialog()
+                true
+            }
+
+            R.id.action_read_only -> {
+                setReadOnly(!isReadOnlyMode)
                 true
             }
 
@@ -444,7 +499,11 @@ class EditorActivity : AppCompatActivity() {
             }
 
             R.id.action_save_version -> {
-                showSaveVersionDialog()
+                if (isReadOnlyMode) {
+                    Toast.makeText(this, R.string.msg_readonly_blocked_version, Toast.LENGTH_SHORT).show()
+                } else {
+                    showSaveVersionDialog()
+                }
                 true
             }
 
@@ -620,7 +679,7 @@ class EditorActivity : AppCompatActivity() {
         ))
     }
 
-    private fun performSearch(query: String, shouldHighlight: Boolean = true) {
+    private fun performSearch(query: String, shouldHighlight: Boolean = true, keepSearchFocus: Boolean = true) {
         val prevIndex = currentMatchIndex
         searchMatches.clear()
         currentMatchIndex = -1
@@ -638,30 +697,39 @@ class EditorActivity : AppCompatActivity() {
         if (searchMatches.isNotEmpty()) {
             currentMatchIndex = if (prevIndex in searchMatches.indices) prevIndex else 0
             if (shouldHighlight) {
-                highlightCurrentMatch()
+                highlightCurrentMatch(keepSearchFocus = keepSearchFocus)
             }
         }
     }
 
-    private fun highlightCurrentMatch() {
+    private fun highlightCurrentMatch(keepSearchFocus: Boolean = true) {
         if (currentMatchIndex in searchMatches.indices) {
             val start = searchMatches[currentMatchIndex]
             val end = start + lastSearchQuery.length
             val textLength = editText.text.length
 
             if (start >= 0 && end <= textLength) {
-                editText.requestFocus()
+                if (!keepSearchFocus) {
+                    editText.requestFocus()
+                }
                 editText.setSelection(start, end)
+
+                if (keepSearchFocus) {
+                    val selStart = searchQuery.selectionStart
+                    val selEnd = searchQuery.selectionEnd
+                    searchQuery.requestFocus()
+                    searchQuery.setSelection(selStart, selEnd)
+                }
             } else {
                 // Bounds are invalid (text mutated under position). Refresh match positions.
-                performSearch(lastSearchQuery)
+                performSearch(lastSearchQuery, keepSearchFocus = keepSearchFocus)
             }
         }
     }
 
     private fun navigateMatches(forward: Boolean) {
         // Re-run search query to make sure match positions are fresh
-        performSearch(searchQuery.text.toString(), shouldHighlight = false)
+        performSearch(searchQuery.text.toString(), shouldHighlight = false, keepSearchFocus = true)
 
         if (searchMatches.isEmpty()) {
             Toast.makeText(this, "No matches found", Toast.LENGTH_SHORT).show()
@@ -677,7 +745,7 @@ class EditorActivity : AppCompatActivity() {
                 currentMatchIndex - 1
             }
         }
-        highlightCurrentMatch()
+        highlightCurrentMatch(keepSearchFocus = true)
     }
 
     private fun showSaveVersionDialog() {
@@ -765,6 +833,11 @@ class EditorActivity : AppCompatActivity() {
             .setTitle(getString(R.string.dialog_diff_title, "v${version.versionId}"))
             .setView(scroll)
             .setPositiveButton(R.string.btn_restore) { dialog, _ ->
+                if (isReadOnlyMode) {
+                    Toast.makeText(this@EditorActivity, R.string.msg_readonly_blocked_restore, Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    return@setPositiveButton
+                }
                 lifecycleScope.launch {
                     try {
                         val reconstructedText = viewModel.getVersionContent(filePath, version.versionId)
@@ -869,6 +942,63 @@ class EditorActivity : AppCompatActivity() {
             clearRecoveryCache()
             onNoRecovery()
         }
+    }
+
+    private fun setReadOnly(enabled: Boolean) {
+        isReadOnlyMode = enabled
+
+        if (enabled) {
+            if (editText.keyListener != null) {
+                originalKeyListener = editText.keyListener
+            }
+            editText.keyListener = null
+
+            // Append suffix to title
+            val currentTitle = supportActionBar?.title?.toString() ?: ""
+            if (!currentTitle.endsWith(" [Read Only]")) {
+                supportActionBar?.title = "$currentTitle [Read Only]"
+            }
+
+            // Disable undo/redo buttons
+            btnToolbarUndo.isEnabled = false
+            btnToolbarUndo.alpha = 0.5f
+            btnToolbarRedo.isEnabled = false
+            btnToolbarRedo.alpha = 0.5f
+
+            // Disable replace buttons in search panel
+            findViewById<android.view.View>(R.id.btnReplace)?.isEnabled = false
+            findViewById<android.view.View>(R.id.btnReplaceAll)?.isEnabled = false
+
+            // Stop auto-cache loop
+            stopAutoCacheTimer()
+
+            Toast.makeText(this, R.string.msg_readonly_enabled, Toast.LENGTH_SHORT).show()
+        } else {
+            if (originalKeyListener != null) {
+                editText.keyListener = originalKeyListener
+            }
+
+            // Remove suffix from title
+            val currentTitle = supportActionBar?.title?.toString() ?: ""
+            if (currentTitle.endsWith(" [Read Only]")) {
+                supportActionBar?.title = currentTitle.removeSuffix(" [Read Only]")
+            }
+
+            // Enable/disable undo/redo buttons dynamically based on history
+            updateUndoRedoButtons()
+
+            // Enable replace buttons in search panel
+            findViewById<android.view.View>(R.id.btnReplace)?.isEnabled = true
+            findViewById<android.view.View>(R.id.btnReplaceAll)?.isEnabled = true
+
+            // Restart auto-cache loop
+            startAutoCacheTimer()
+
+            Toast.makeText(this, R.string.msg_readonly_disabled, Toast.LENGTH_SHORT).show()
+        }
+
+        // Redraw options menu to update state checkable status
+        invalidateOptionsMenu()
     }
 
     override fun onResume() {
